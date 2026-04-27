@@ -1,7 +1,9 @@
 import io
+import os
 import configparser
 import numpy as np
 import joblib
+import psycopg2
 from flask import Flask, request, jsonify, render_template
 from PIL import Image
 from skimage.feature import hog
@@ -27,16 +29,46 @@ model  = joblib.load(MODEL_PATH)
 scaler = joblib.load(SCALER_PATH)
 
 
-def extract_hog_features(image_path):
-    img = Image.open(image_path).convert("RGB").resize((IMAGE_SIZE, IMAGE_SIZE))
-    img_gray = rgb2gray(np.array(img))
-    return hog(
-        img_gray,
-        orientations=HOG_ORIENT,
-        pixels_per_cell=(HOG_PPC, HOG_PPC),
-        cells_per_block=(HOG_CPB, HOG_CPB),
-        block_norm="L2-Hys"
+def get_db_connection():
+    return psycopg2.connect(
+        host=os.environ["POSTGRES_HOST"],
+        port=os.environ["POSTGRES_PORT"],
+        dbname=os.environ["POSTGRES_DB"],
+        user=os.environ["POSTGRES_USER"],
+        password=os.environ["POSTGRES_PASSWORD"]
     )
+
+
+def init_db():
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS predictions (
+            id SERIAL PRIMARY KEY,
+            filename TEXT,
+            label TEXT,
+            confidence FLOAT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+def save_prediction(filename, label, confidence):
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO predictions (filename, label, confidence) VALUES (%s, %s, %s)",
+            (filename, label, confidence)
+        )
+        conn.commit()
+        cur.close()
+        conn.close()
+    except Exception as e:
+        logger.error(f"DB error: {e}")
 
 
 @app.route("/predict", methods=["POST"])
@@ -67,12 +99,32 @@ def predict():
     proba = model.predict_proba(features_scaled)[0]
 
     label = "dog" if pred == 1 else "cat"
-    logger.info(f"Предсказание: {label}, confidence: {max(proba):.3f}")
+    confidence = round(float(max(proba)), 3)
+    logger.info(f"Предсказание: {label}, confidence: {confidence}")
+
+    save_prediction(file.filename, label, confidence)
 
     return jsonify({
         "label": label,
-        "confidence": round(float(max(proba)), 3)
+        "confidence": confidence
     })
+
+
+@app.route("/predictions", methods=["GET"])
+def get_predictions():
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT id, filename, label, confidence, created_at FROM predictions ORDER BY created_at DESC LIMIT 100")
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+        return jsonify([
+            {"id": r[0], "filename": r[1], "label": r[2], "confidence": r[3], "created_at": str(r[4])}
+            for r in rows
+        ])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 @app.route("/", methods=["GET"])
@@ -86,4 +138,5 @@ def health():
 
 
 if __name__ == "__main__":
+    init_db()
     app.run(host=HOST, port=PORT)
