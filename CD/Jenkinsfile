@@ -3,9 +3,9 @@ pipeline {
 
     environment {
         DOCKERHUB_CREDENTIALS = credentials('dockerhub-credentials')
-        IMAGE_NAME = "nikitaplastinkin/hw_devops"
-        IMAGE_TAG = "latest"
-        CONTAINER_NAME = "hw_devops_api"
+        IMAGE_NAME = "nikitaplastinkin/hw_devops_lab2"
+        IMAGE_TAG  = "latest"
+        COMPOSE_DIR = "/Users/nikitadasha/devops/hw_devops_lab2"
     }
 
     stages {
@@ -16,11 +16,11 @@ pipeline {
             }
         }
 
-        stage('Run Tests') {
+        stage('Run Unit Tests') {
             steps {
                 sh """
                     docker run --rm \
-                        -v /Users/nikitadasha/devops/hw_devops/experiments:/app/experiments \
+                        -v ${COMPOSE_DIR}/experiments:/app/experiments \
                         ${IMAGE_NAME}:${IMAGE_TAG} \
                         python -m pytest src/unit_tests/ -v
                 """
@@ -29,33 +29,30 @@ pipeline {
 
         stage('Deploy') {
             steps {
-                sh "docker stop ${CONTAINER_NAME} || true"
-                sh "docker rm ${CONTAINER_NAME} || true"
-                sh """
-                    docker run -d \
-                        --name ${CONTAINER_NAME} \
-                        -p 5000:5000 \
-                        -v /Users/nikitadasha/devops/hw_devops/experiments:/app/experiments \
-                        ${IMAGE_NAME}:${IMAGE_TAG}
-                """
+                sh "cd ${COMPOSE_DIR} && docker-compose down --remove-orphans || true"
+                sh "cd ${COMPOSE_DIR} && docker-compose up -d db api"
             }
         }
 
         stage('Health Check') {
             steps {
-                sh "sleep 5"
+                sh "sleep 8"
                 sh "curl -f http://localhost:5000/health"
             }
         }
 
         stage('Functional Tests') {
             steps {
+                // Тест 1: предикт возвращает label и confidence
                 sh """
-                    docker run --rm \
-                        --network host \
-                        -v /Users/nikitadasha/devops/hw_devops/experiments:/app/experiments \
-                        ${IMAGE_NAME}:${IMAGE_TAG} \
-                        python src/predict.py
+                    curl -sf -X POST http://localhost:5000/predict \
+                        -F "file=@${COMPOSE_DIR}/experiments/test_image.jpg" \
+                        | python3 -c "import sys,json; d=json.load(sys.stdin); assert 'label' in d and 'confidence' in d, 'predict failed'"
+                """
+                // Тест 2: история предиктов возвращает список
+                sh """
+                    curl -sf http://localhost:5000/predictions \
+                        | python3 -c "import sys,json; d=json.load(sys.stdin); assert isinstance(d, list), 'predictions failed'"
                 """
             }
         }
@@ -66,12 +63,11 @@ pipeline {
             sh "docker logout"
         }
         failure {
-            sh "docker stop ${CONTAINER_NAME} || true"
-            sh "docker rm ${CONTAINER_NAME} || true"
-            echo "Deployment failed"
+            sh "cd ${COMPOSE_DIR} && docker-compose down || true"
+            echo "Pipeline failed"
         }
         success {
-            echo "Deployed successfully"
+            echo "Deployed and tested: ${IMAGE_NAME}:${IMAGE_TAG}"
         }
     }
 }
