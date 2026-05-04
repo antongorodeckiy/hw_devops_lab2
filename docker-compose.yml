@@ -1,46 +1,68 @@
 services:
+  vault:
+    image: hashicorp/vault:1.13.3
+    container_name: vault
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: "root"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+      VAULT_DISABLE_MLOCK: "true"
+    ports:
+      - "8200:8200"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "VAULT_ADDR=http://127.0.0.1:8200 vault status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  vault-init:
+    image: hashicorp/vault:1.13.3
+    container_name: vault-init
+    environment:
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "root"
+      POSTGRES_DB: "hw_devops"
+      POSTGRES_USER: "admin"
+      POSTGRES_PASSWORD: "secret"
+      POSTGRES_HOST: "db"
+      POSTGRES_PORT: "5432"
+    volumes:
+      - ./vault/init.sh:/init.sh
+    command: sh /init.sh
+    depends_on:
+      vault:
+        condition: service_healthy
+    restart: on-failure
+
   db:
     image: postgres:15
-    env_file: .env
+    container_name: db
+    environment:
+      POSTGRES_DB: "hw_devops"
+      POSTGRES_USER: "admin"
+      POSTGRES_PASSWORD: "secret"
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
-  preprocess:
-    build: .
-    volumes:
-      - ./data:/app/data
-      - ./experiments:/app/experiments
-    command: python src/preprocess.py
-
-  train:
-    build: .
-    volumes:
-      - ./data:/app/data
-      - ./experiments:/app/experiments
-    command: python src/train.py
-    depends_on:
-      - preprocess
-
-  predict:
-    build: .
-    volumes:
-      - ./experiments:/app/experiments
-    command: python src/predict.py
-    depends_on:
-      - train
-
   api:
     build: .
-    volumes:
-      - ./experiments:/app/experiments
+    container_name: api
+    environment:
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "root"
     ports:
       - "5000:5000"
-    env_file: .env
+    volumes:
+      - ./experiments:/app/experiments
     command: python src/api.py
     depends_on:
-      - db
+      vault:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_started
 
 volumes:
   postgres_data:

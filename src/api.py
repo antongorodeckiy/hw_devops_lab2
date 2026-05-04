@@ -4,6 +4,7 @@ import configparser
 import numpy as np
 import joblib
 import psycopg2
+import hvac
 from flask import Flask, request, jsonify, render_template
 from PIL import Image
 from skimage.feature import hog
@@ -12,6 +13,15 @@ from logger import get_logger
 
 app = Flask(__name__)
 logger = get_logger("api")
+
+
+def get_vault_secrets():
+    client = hvac.Client(
+        url=os.environ["VAULT_ADDR"],
+        token=os.environ["VAULT_TOKEN"]
+    )
+    secret = client.secrets.kv.v2.read_secret_version(path="db", mount_point="secret")
+    return secret["data"]["data"]
 
 config = configparser.ConfigParser()
 config.read("config.ini")
@@ -30,12 +40,13 @@ scaler = joblib.load(SCALER_PATH)
 
 
 def get_db_connection():
+    secrets = get_vault_secrets()
     return psycopg2.connect(
-        host=os.environ["POSTGRES_HOST"],
-        port=os.environ["POSTGRES_PORT"],
-        dbname=os.environ["POSTGRES_DB"],
-        user=os.environ["POSTGRES_USER"],
-        password=os.environ["POSTGRES_PASSWORD"]
+        host=secrets["POSTGRES_HOST"],
+        port=secrets["POSTGRES_PORT"],
+        dbname=secrets["POSTGRES_DB"],
+        user=secrets["POSTGRES_USER"],
+        password=secrets["POSTGRES_PASSWORD"]
     )
 
 
